@@ -129,9 +129,19 @@ fun HomeStage() {
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Button(
+                            onClick = { controller.cycleShape() },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = "换形态 · ${controller.nextShapeLabel}",
+                                color = PicoTheme.colorScheme.labelPrimary,
+                                style = PicoTheme.typography.titleMedium.copy(fontSize = 28.sp),
+                            )
+                        }
                         Button(
                             onClick = { controller.cycleTheme() },
                             modifier = Modifier.weight(1f),
@@ -139,7 +149,7 @@ fun HomeStage() {
                             Text(
                                 text = "换主题 · ${controller.themeId.next().label}",
                                 color = PicoTheme.colorScheme.labelPrimary,
-                                style = PicoTheme.typography.titleMedium.copy(fontSize = 34.sp),
+                                style = PicoTheme.typography.titleMedium.copy(fontSize = 28.sp),
                             )
                         }
                         Button(
@@ -149,7 +159,7 @@ fun HomeStage() {
                             Text(
                                 text = "再玩一次",
                                 color = PicoTheme.colorScheme.labelPrimary,
-                                style = PicoTheme.typography.titleMedium.copy(fontSize = 34.sp),
+                                style = PicoTheme.typography.titleMedium.copy(fontSize = 28.sp),
                             )
                         }
                     }

@@ -72,6 +72,7 @@ class ChristmasController(private val context: Context) {
     private val controllerProvider = ControllerTrackingProvider()
     private var triggerDown = false
     private var bDown = false
+    private var xDown = false
     private var lastActionAt = 0L
     private var inputStarted = false
 
@@ -128,6 +129,26 @@ class ChristmasController(private val context: Context) {
 
     private class Flake(val entity: Entity, var x: Float, var y: Float, var z: Float, val speed: Float, val phase: Float)
 
+    /** 结局星尘的四种形态（借鉴「拾光圣诞」的单动作强反馈） */
+    private enum class DustShape(val label: String) {
+        TREE("圣诞树"),
+        CLOUD("星光云"),
+        RING("圣诞花环"),
+        HEART("爱心");
+
+        fun next(): DustShape = entries[(ordinal + 1) % entries.size]
+    }
+
+    private class Dust(val entity: Entity, val phase: Float) {
+        var fx = 0f
+        var fy = 0f
+        var fz = 0f
+        var tx = 0f
+        var ty = 0f
+        var tz = 0f
+    }
+
+
     private class Spark(
         val entity: Entity,
         val material: UnlitMaterial,
@@ -173,6 +194,18 @@ class ChristmasController(private val context: Context) {
     private val confetti = mutableListOf<Confetti>()
     private val steam = mutableListOf<Steam>()
     private val motions = mutableListOf<Motion>()
+    private val dust = mutableListOf<Dust>()
+
+    private lateinit var dustParent: Entity
+    private var dustShape = DustShape.TREE
+    private var dustMorph = 1f
+    private var dustSpin = 0f
+
+    var shapeLabel by mutableStateOf(DustShape.TREE.label)
+        private set
+
+    val nextShapeLabel: String
+        get() = dustShape.next().label
 
     private lateinit var starNode: Entity
     private lateinit var starHalo: Entity
@@ -214,6 +247,7 @@ class ChristmasController(private val context: Context) {
         val TREE_CENTER = Vector3(0f, 0f, -0.15f)
         const val ROOT_SCALE = 0.65f
         const val FLASH_LIFE = 0.28f
+        const val DUST_COUNT = 120
 
         val ORB_SLOTS = listOf(
             Vector3(-0.17f, 0.37f, 0.24f),
@@ -340,6 +374,7 @@ class ChristmasController(private val context: Context) {
         confetti.clear()
         steam.clear()
         motions.clear()
+        dust.clear()
 
         orbPlaced = 0
         snowmanTouches = 0
@@ -382,7 +417,111 @@ class ChristmasController(private val context: Context) {
         buildFireworks(sceneRoot)
         buildLights(sceneRoot)
         buildInteractionHelpers(sceneRoot)
-        println("[Christmas] scene built, pokeTargets=${pokeTargets.size} guides=${guides.size}")
+        buildStarDust(sceneRoot)
+        println("[Christmas] scene built, pokeTargets=${pokeTargets.size} guides=${guides.size} dust=${dust.size}")
+    }
+
+    // ---------------- 结局星尘：四种形态 ----------------
+
+    private fun buildStarDust(parent: Entity) {
+        dustParent = Entity()
+        dustParent.components[TransformComponent::class.java]?.setPosition(Vector3(0f, 0f, 0.78f))
+        dustParent.enabled = false
+        parent.addChild(dustParent)
+
+        val warm = matGlow(Color4(0.95f, 0.82f, 0.45f, 1f))
+        val cool = matGlow(Color4(0.72f, 0.86f, 1f, 1f))
+        for (i in 0 until DUST_COUNT) {
+            val mat = if (i % 3 == 0) warm else cool
+            val size = if (i % 5 == 0) 0.026f else 0.018f
+            val entity = addVisual(dustParent, unitSphere, mat, Vector3.ZERO, Vector3(size, size, size))
+            val target = shapeTarget(DustShape.TREE, i)
+            entity.components[TransformComponent::class.java]?.setPosition(target)
+            val d = Dust(entity, i * 0.37f)
+            d.fx = target.x; d.fy = target.y; d.fz = target.z
+            d.tx = target.x; d.ty = target.y; d.tz = target.z
+            dust.add(d)
+        }
+        dustShape = DustShape.TREE
+        shapeLabel = dustShape.label
+        dustMorph = 1f
+        dustSpin = 0f
+    }
+
+    /** 第 i 颗粒子在指定形态下的目标位置（局部坐标，父节点保证统一旋转）。 */
+    private fun shapeTarget(shape: DustShape, index: Int): Vector3 {
+        val n = DUST_COUNT
+        val p = index.toFloat() / n
+        return when (shape) {
+            DustShape.TREE -> {
+                val y = 0.26f + p * 0.74f
+                val radius = (0.40f - p * 0.34f) * (0.86f + 0.14f * sin(index * 1.7f))
+                val angle = p * PI.toFloat() * 2f * 6f + index * 0.55f
+                Vector3(cos(angle) * radius, y, sin(angle) * radius * 0.8f)
+            }
+            DustShape.CLOUD -> {
+                val golden = 2.39996f
+                val a = index * golden
+                val z = 1f - 2f * (index + 0.5f) / n
+                val r = kotlin.math.sqrt((1f - z * z).coerceAtLeast(0f))
+                val jitter = 0.82f + 0.18f * sin(index * 2.3f)
+                Vector3(cos(a) * r * 0.48f * jitter, 0.58f + z * 0.28f, sin(a) * r * 0.30f * jitter)
+            }
+            DustShape.RING -> {
+                val a = p * PI.toFloat() * 2f
+                val wobble = 1f + 0.06f * sin(index * 1.9f)
+                Vector3(cos(a) * 0.45f * wobble, 0.56f + sin(a) * 0.45f * wobble, sin(index * 2.1f) * 0.04f)
+            }
+            DustShape.HEART -> {
+                val t = p * PI.toFloat() * 2f
+                val hx = 16f * sin(t) * sin(t) * sin(t)
+                val hy = 13f * cos(t) - 5f * cos(2f * t) - 2f * cos(3f * t) - cos(4f * t)
+                val k = 0.032f * (0.94f + 0.06f * sin(index * 1.3f))
+                Vector3(hx * k, 0.56f + hy * k, sin(index * 2.7f) * 0.04f)
+            }
+        }
+    }
+
+    /** 切形态：所有粒子同时从当前位置弹到新形态。 */
+    fun cycleShape() {
+        morphTo(dustShape.next())
+    }
+
+    private fun morphTo(shape: DustShape) {
+        dustParent.enabled = true
+        dustShape = shape
+        shapeLabel = shape.label
+        dust.forEachIndexed { index, d ->
+            val tf = d.entity.components[TransformComponent::class.java]
+            if (tf != null) {
+                val p = tf.position
+                d.fx = p?.x ?: d.tx
+                d.fy = p?.y ?: d.ty
+                d.fz = p?.z ?: d.tz
+            }
+            val target = shapeTarget(shape, index)
+            d.tx = target.x
+            d.ty = target.y
+            d.tz = target.z
+        }
+        dustMorph = 0f
+        sfx.play(R.raw.sfx_star, 0.8f)
+        println("[Christmas] shape -> ${shape.name}")
+    }
+
+    private fun updateDust(dt: Float) {
+        if (!dustParent.enabled) return
+        dustSpin += dt * 0.35f
+        dustParent.components[TransformComponent::class.java]?.setEulerAngles(EulerAngles(0f, dustSpin, 0f))
+        if (dustMorph >= 1f) return
+        dustMorph = (dustMorph + dt / 1.15f).coerceAtMost(1f)
+        val e = 1f - (1f - dustMorph) * (1f - dustMorph) * (1f - dustMorph)
+        dust.forEach { d ->
+            val x = d.fx + (d.tx - d.fx) * e
+            val y = d.fy + (d.ty - d.fy) * e
+            val z = d.fz + (d.tz - d.fz) * e
+            d.entity.components[TransformComponent::class.java]?.setPosition(Vector3(x, y, z))
+        }
     }
 
     private fun buildInteractionHelpers(parent: Entity) {
@@ -452,6 +591,12 @@ class ChristmasController(private val context: Context) {
                     cycleTheme()
                 }
                 bDown = bPressed
+                // X 键：切换星尘形态（结局彩蛋）
+                val xPressed = right.xButtonPressed
+                if (xPressed && !xDown) {
+                    cycleShape()
+                }
+                xDown = xPressed
             }
         })
         controllerProvider.start()
@@ -500,6 +645,7 @@ class ChristmasController(private val context: Context) {
             "bell" -> onBellTapped()
             "gift" -> gifts.firstOrNull { !it.opened }?.let { onGiftTapped(it) }
             "theme" -> cycleTheme()
+            "shape" -> cycleShape()
             "reset" -> reset()
         }
     }
@@ -523,6 +669,7 @@ class ChristmasController(private val context: Context) {
         updateGuides()
         updateAimDots()
         updateFlashes(dt)
+        updateDust(dt)
     }
 
     // ---------------- 场景搭建 ----------------
@@ -1151,6 +1298,9 @@ class ChristmasController(private val context: Context) {
         snowSpeedFactor = 2.2f
         starLit = true
         sfx.play(R.raw.sfx_finale, 0.95f)
+
+        // 结局彩蛋：星尘从树身散开成星光云，可用「换形态」在树/云/花环/爱心之间切换
+        morphTo(DustShape.CLOUD)
 
         val sceneRoot = root ?: return
         val burstAt = listOf(
