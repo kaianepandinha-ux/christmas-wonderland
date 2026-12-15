@@ -71,10 +71,27 @@ class ChristmasController(private val context: Context) {
     private val pokeTargets = mutableListOf<PokeTarget>()
     private val controllerProvider = ControllerTrackingProvider()
     private var triggerDown = false
+    private var bDown = false
     private var lastActionAt = 0L
     private var inputStarted = false
 
     private class PokeTarget(val entity: Entity, val radius: Float)
+
+    // 引导光晕 / 瞄准点链 / 命中光斑
+    private enum class GuideKind { ORB, STAR, SNOWMAN, COCOA, BELL, GIFT }
+
+    private class Guide(val halo: Entity, val kind: GuideKind, val base: Float)
+
+    private class Flash(val entity: Entity, val material: UnlitMaterial) {
+        var life = 0f
+    }
+
+    private val guides = mutableListOf<Guide>()
+    private val aimDots = mutableListOf<Entity>()
+    private val flashes = mutableListOf<Flash>()
+    private val guidedActs = HashSet<Phase>()
+    private var guideEnabled = true
+    private var guideMaterial: UnlitMaterial? = null
 
     private lateinit var unitSphere: MeshResource
     private lateinit var unitBox: MeshResource
@@ -195,24 +212,8 @@ class ChristmasController(private val context: Context) {
 
         val ROOT_POS = Vector3(0f, 1.35f, -2.60f)
         val TREE_CENTER = Vector3(0f, 0f, -0.15f)
-
-        val COL_SNOW = Color4(0.97f, 0.98f, 1f, 1f)
-        val COL_WOOD = Color4(0.35f, 0.22f, 0.13f, 1f)
-        val COL_PINE_DARK = Color4(0.07f, 0.26f, 0.15f, 1f)
-        val COL_PINE = Color4(0.11f, 0.35f, 0.19f, 1f)
-        val COL_RED = Color4(0.80f, 0.11f, 0.14f, 1f)
-        val COL_GOLD = Color4(0.98f, 0.75f, 0.26f, 1f)
-        val COL_GREEN_BALL = Color4(0.16f, 0.56f, 0.33f, 1f)
-        val COL_CARROT = Color4(0.96f, 0.47f, 0.09f, 1f)
-        val COL_COAL = Color4(0.07f, 0.07f, 0.08f, 1f)
-        val COL_BLUSH = Color4(0.98f, 0.47f, 0.50f, 1f)
-        val COL_COCOA = Color4(0.44f, 0.24f, 0.14f, 1f)
-        val COL_CREAM = Color4(0.98f, 0.93f, 0.82f, 1f)
-        val COL_LIGHT_OFF = Color4(0.88f, 0.74f, 0.46f, 1f)
-        val COL_LIGHT_ON = Color4(1.00f, 0.86f, 0.52f, 1f)
-        val COL_LIGHT_WARM = Color4(1.00f, 0.62f, 0.28f, 1f)
-        val COL_HAT = Color4(0.16f, 0.26f, 0.44f, 1f)
-        val COL_BELL = Color4(0.98f, 0.78f, 0.30f, 1f)
+        const val ROOT_SCALE = 0.65f
+        const val FLASH_LIFE = 0.28f
 
         val ORB_SLOTS = listOf(
             Vector3(-0.17f, 0.37f, 0.24f),
@@ -225,6 +226,61 @@ class ChristmasController(private val context: Context) {
             Vector3(0.30f, 0.11f, 0.52f),
         )
     }
+
+    // ---------------- 主题 ----------------
+
+    private var palette: ChristmasPalette = CLASSIC_PALETTE
+
+    private val COL_SNOW get() = palette.snow
+    private val COL_WOOD get() = palette.wood
+    private val COL_PINE_DARK get() = palette.pineDark
+    private val COL_PINE get() = palette.pine
+    private val COL_RED get() = palette.red
+    private val COL_GOLD get() = palette.gold
+    private val COL_GREEN_BALL get() = palette.greenBall
+    private val COL_CARROT get() = palette.carrot
+    private val COL_COAL get() = palette.coal
+    private val COL_BLUSH get() = palette.blush
+    private val COL_COCOA get() = palette.cocoa
+    private val COL_CREAM get() = palette.cream
+    private val COL_LIGHT_OFF get() = palette.lightOff
+    private val COL_LIGHT_ON get() = palette.lightOn
+    private val COL_LIGHT_WARM get() = palette.lightWarm
+    private val COL_HAT get() = palette.hat
+    private val COL_BELL get() = palette.bell
+
+    var themeId by mutableStateOf(ThemeId.CLASSIC)
+        private set
+
+    private val prefs by lazy { context.getSharedPreferences("christmas_wonderland", Context.MODE_PRIVATE) }
+
+    init {
+        val saved = runCatching { ThemeId.valueOf(prefs.getString("theme", ThemeId.CLASSIC.name)!!) }
+            .getOrDefault(ThemeId.CLASSIC)
+        themeId = saved
+        palette = paletteOf(saved)
+    }
+
+    /** 切换主题：换调色板 → 重建场景。场景结构、交互、素材完全不动。 */
+    fun cycleTheme() {
+        applyTheme(themeId.next())
+    }
+
+    fun applyTheme(id: ThemeId) {
+        themeId = id
+        palette = paletteOf(id)
+        prefs.edit().putString("theme", id.name).apply()
+        rebuildScene()
+        phase = Phase.DECORATE
+        phaseTitle = "第 1 幕 · 装饰圣诞树"
+        hint = "点一下彩球，把它挂到树上"
+        finaleVisible = false
+        titlePanel?.enabled = true
+        finalePanel?.enabled = false
+        sfx.play(R.raw.sfx_tap, 0.6f)
+        println("[Christmas] theme -> ${id.name} targets=${pokeTargets.size}")
+    }
+
 
     // ---------------- 生命周期 ----------------
 
@@ -306,11 +362,12 @@ class ChristmasController(private val context: Context) {
         sceneRoot.setName("christmas_wonderland_root")
         sceneRoot.components[TransformComponent::class.java]?.apply {
             setPosition(ROOT_POS)
-            setScaleVector(Vector3(0.65f, 0.65f, 0.65f))
+            setScaleVector(Vector3(ROOT_SCALE, ROOT_SCALE, ROOT_SCALE))
         }
         content?.addEntity(sceneRoot)
         root = sceneRoot
 
+        resetInteractionHelpers()
         buildEnvironment(sceneRoot)
         buildTree(sceneRoot)
         println("[Christmas] after tree targets=${pokeTargets.size}")
@@ -324,7 +381,35 @@ class ChristmasController(private val context: Context) {
         buildSnow(sceneRoot)
         buildFireworks(sceneRoot)
         buildLights(sceneRoot)
-        println("[Christmas] scene built, pokeTargets=${pokeTargets.size}")
+        buildInteractionHelpers(sceneRoot)
+        println("[Christmas] scene built, pokeTargets=${pokeTargets.size} guides=${guides.size}")
+    }
+
+    private fun buildInteractionHelpers(parent: Entity) {
+        // 瞄准点链：手柄指向时的一串小光点，替代难画准的长射线
+        val aimMat = matGlow(Color4(0.80f, 0.88f, 1f, 1f))
+        for (i in 0 until 8) {
+            val dot = addVisual(parent, unitSphere, aimMat, Vector3.ZERO, Vector3(0.008f, 0.008f, 0.008f))
+            dot.enabled = false
+            aimDots.add(dot)
+        }
+
+        // 命中光斑池
+        val flashMat = matGlow(Color4(0.95f, 0.90f, 0.70f, 1f))
+        for (i in 0 until 6) {
+            val e = addVisual(parent, unitSphere, flashMat, Vector3.ZERO, Vector3(0.03f, 0.03f, 0.03f))
+            e.enabled = false
+            flashes.add(Flash(e, flashMat))
+        }
+    }
+
+    private fun resetInteractionHelpers() {
+        guides.clear()
+        aimDots.clear()
+        flashes.clear()
+        guideMaterial = null
+        guidedActs.clear()
+        guideEnabled = !prefs.getBoolean("guided_done", false)
     }
 
     // ---------------- 对外交互 ----------------
@@ -343,6 +428,9 @@ class ChristmasController(private val context: Context) {
         if (now - lastActionAt < 260L) return
         val action = actions[target] ?: return
         lastActionAt = now
+        if (guidedActs.add(phase)) {
+            prefs.edit().putBoolean("guided_done", true).apply()
+        }
         action.invoke()
     }
 
@@ -358,6 +446,12 @@ class ChristmasController(private val context: Context) {
                     pokeWith(controllerProvider.latestData?.right)
                 }
                 triggerDown = pressed
+                // B 键：换主题（和 HUD 按钮等价）
+                val bPressed = right.bButtonPressed
+                if (bPressed && !bDown) {
+                    cycleTheme()
+                }
+                bDown = bPressed
             }
         })
         controllerProvider.start()
@@ -383,7 +477,16 @@ class ChristmasController(private val context: Context) {
             }
         }
         println("[Christmas] controller poke hit=${best?.id}")
-        best?.let { performAction(it) }
+        if (best != null) {
+            spawnFlash(
+                Vector3(
+                    origin.x + dir.x * bestDist,
+                    origin.y + dir.y * bestDist,
+                    origin.z + dir.z * bestDist
+                )
+            )
+            performAction(best)
+        }
     }
 
     // 调试入口：模拟器验证阶段通过 adb 广播驱动剧情，发布前可移除
@@ -396,6 +499,7 @@ class ChristmasController(private val context: Context) {
             "cocoa" -> onCocoaTapped()
             "bell" -> onBellTapped()
             "gift" -> gifts.firstOrNull { !it.opened }?.let { onGiftTapped(it) }
+            "theme" -> cycleTheme()
             "reset" -> reset()
         }
     }
@@ -416,6 +520,9 @@ class ChristmasController(private val context: Context) {
         updateBell(dt)
         updateGifts(dt)
         updateEffects(dt)
+        updateGuides()
+        updateAimDots()
+        updateFlashes(dt)
     }
 
     // ---------------- 场景搭建 ----------------
@@ -423,6 +530,16 @@ class ChristmasController(private val context: Context) {
     private fun buildEnvironment(parent: Entity) {
         addVisual(parent, unitBox, matPbr(COL_WOOD, 0.75f), Vector3(0f, 0.03f, 0f), Vector3(1.70f, 0.06f, 1.28f))
         addVisual(parent, unitBox, matPbr(COL_SNOW, 0.85f), Vector3(0f, 0.066f, 0f), Vector3(1.66f, 0.03f, 1.24f))
+
+        // 雪地边缘两圈半透明裙边：把硬切边化开，让雪地"融"进桌面
+        addVisual(
+            parent, unitBox, matUnlit(palette.snowEdge, transparent = true),
+            Vector3(0f, 0.0825f, 0f), Vector3(1.76f, 0.004f, 1.34f)
+        )
+        addVisual(
+            parent, unitBox, matUnlit(palette.snowEdgeOuter, transparent = true),
+            Vector3(0f, 0.0822f, 0f), Vector3(1.86f, 0.003f, 1.44f)
+        )
 
         // 背后的雪丘
         addVisual(parent, unitSphere, matPbr(COL_SNOW, 0.9f), Vector3(-0.58f, 0.08f, -0.50f), Vector3(0.28f, 0.12f, 0.18f))
@@ -433,19 +550,25 @@ class ChristmasController(private val context: Context) {
         buildMiniPine(parent, Vector3(-0.70f, 0.08f, -0.36f), 0.9f)
         buildMiniPine(parent, Vector3(0.72f, 0.08f, -0.40f), 0.75f)
 
-        // 暖光 + 冷光：圣诞夜的基础照明
+        // 主题色雾幕：换主题时背景气质立刻变化，不用改任何结构
+        addVisual(
+            parent, unitSphere, matGlow(palette.backdrop),
+            Vector3(0f, 0.52f, -1.10f), Vector3(2.30f, 1.55f, 0.02f)
+        )
+
+        // 暖光 + 冷光：色温由主题决定
         val warm = Entity()
-        warm.components.set(PointLightComponent(Color4(1f, 0.72f, 0.42f, 1f), 2.6f, 4.5f))
+        warm.components.set(PointLightComponent(palette.ambientWarm, palette.ambientWarmIntensity, 4.5f))
         warm.components[TransformComponent::class.java]?.setPosition(Vector3(0f, 1.05f, 0.10f))
         parent.addChild(warm)
 
         val fill = Entity()
-        fill.components.set(PointLightComponent(Color4(0.62f, 0.76f, 1f, 1f), 1.1f, 4.0f))
+        fill.components.set(PointLightComponent(palette.ambientCool, palette.ambientCoolIntensity, 4.0f))
         fill.components[TransformComponent::class.java]?.setPosition(Vector3(0f, 1.35f, -0.7f))
         parent.addChild(fill)
 
         val moon = Entity()
-        moon.components.set(DirectionalLightComponent(Color4(0.85f, 0.90f, 1f, 1f), 0.9f, false))
+        moon.components.set(DirectionalLightComponent(palette.moonColor, palette.moonIntensity, false))
         moon.components[TransformComponent::class.java]?.setEulerAngles(EulerAngles(-55f, 25f, 0f))
         parent.addChild(moon)
     }
@@ -520,7 +643,7 @@ class ChristmasController(private val context: Context) {
         }
 
         // 树顶星星（四根交叉的薄板拼成八角星）
-        val goldMat = matUnlit(Color4(0.95f, 0.78f, 0.35f, 1f))
+        val goldMat = matUnlit(COL_GOLD)
         starMat = goldMat
         starNode = Entity()
         starNode.components[TransformComponent::class.java]?.setPosition(Vector3(0f, 1.00f, TREE_CENTER.z))
@@ -536,10 +659,10 @@ class ChristmasController(private val context: Context) {
         starHalo = Entity()
         starNode.addChild(starHalo)
         addVisual(
-            starHalo, unitSphere, matGlow(Color4(0.46f, 0.34f, 0.14f, 1f)),
+            starHalo, unitSphere, matGlow(palette.starCore),
             Vector3.ZERO, Vector3(0.13f, 0.13f, 0.13f)
         )
-        val flareMat = matGlow(Color4(0.62f, 0.48f, 0.20f, 1f))
+        val flareMat = matGlow(palette.starFlare)
         addVisual(starHalo, unitBox, flareMat, Vector3.ZERO, Vector3(0.34f, 0.022f, 0.022f))
         addVisual(starHalo, unitBox, flareMat, Vector3.ZERO, Vector3(0.022f, 0.34f, 0.022f))
         starHalo.enabled = false
@@ -549,6 +672,7 @@ class ChristmasController(private val context: Context) {
         starLight.enabled = false
         parent.addChild(starLight)
         addHitProxy(parent, Vector3(0f, 1.00f, TREE_CENTER.z), 0.18f) { onStarTapped() }
+        addGuide(parent, Vector3(0f, 1.00f, TREE_CENTER.z), 0.15f, GuideKind.STAR)
 
         // 托盘与彩球
         addVisual(
@@ -580,6 +704,7 @@ class ChristmasController(private val context: Context) {
             orbs.add(orb)
             actions[hit] = { onOrbTapped(orb) }
             pokeTargets.add(PokeTarget(hit, 0.11f * 0.65f))
+            addGuide(parent, ORB_STARTS[i], 0.072f, GuideKind.ORB)
         }
     }
 
@@ -648,6 +773,7 @@ class ChristmasController(private val context: Context) {
 
         // 雪人的点击区域
         addHitProxy(snowmanRoot, Vector3(0f, 0.28f, 0f), 0.30f) { onSnowmanTapped() }
+        addGuide(snowmanRoot, Vector3(0f, 0.30f, 0f), 0.27f, GuideKind.SNOWMAN)
     }
 
     private fun buildCocoa(parent: Entity) {
@@ -672,6 +798,7 @@ class ChristmasController(private val context: Context) {
         }
 
         addHitProxy(parent, Vector3(0.62f, 0.20f, 0.56f), 0.10f) { onCocoaTapped() }
+        addGuide(parent, Vector3(0.62f, 0.21f, 0.56f), 0.12f, GuideKind.COCOA)
     }
 
     private fun buildBell(parent: Entity) {
@@ -684,6 +811,7 @@ class ChristmasController(private val context: Context) {
         addVisual(bellNode, unitCylinder, gold, Vector3(0f, 0.07f, 0f), Vector3(0.018f, 0.03f, 0.018f))
         addVisual(bellNode, unitSphere, matUnlit(Color4(0.55f, 0.40f, 0.12f, 1f)), Vector3(0f, -0.055f, 0f), Vector3(0.018f, 0.018f, 0.018f))
         addHitProxy(bellNode, Vector3(0f, 0f, 0f), 0.13f) { onBellTapped() }
+        addGuide(bellNode, Vector3.ZERO, 0.15f, GuideKind.BELL)
     }
 
     private fun buildGifts(parent: Entity) {
@@ -751,6 +879,7 @@ class ChristmasController(private val context: Context) {
             gifts.add(gift)
             actions[hit] = { onGiftTapped(gift) }
             pokeTargets.add(PokeTarget(hit, size * 0.72f * 0.65f))
+            addGuide(group, Vector3(0f, size * 0.5f, 0f), size * 0.78f, GuideKind.GIFT)
         }
     }
 
@@ -798,12 +927,28 @@ class ChristmasController(private val context: Context) {
         addVisual(parent, unitSphere, lanternMat, Vector3(-0.78f, 0.30f, 0.52f), Vector3(0.035f, 0.045f, 0.035f))
         addVisual(parent, unitSphere, lanternMat, Vector3(0.80f, 0.26f, 0.40f), Vector3(0.030f, 0.038f, 0.030f))
 
-        // 树下的暖光晕，给雪地一点发光的感觉
+        // 树下的氛围光晕，颜色跟随主题
         val glow = UnlitMaterial.create(BlendingMode.ADD).apply {
-            setBaseColor(Color4(1f, 0.62f, 0.28f, 0.45f))
-            setOpacity(0.35f)
+            setBaseColor(palette.groundGlow)
         }
-        addVisual(parent, unitSphere, glow, Vector3(0f, 0.078f, 0.02f), Vector3(0.62f, 0.006f, 0.50f))
+        addVisual(parent, unitSphere, glow, Vector3(0f, 0.084f, 0.02f), Vector3(0.62f, 0.004f, 0.50f))
+
+        // 接触阴影：把悬浮的物件"按"回雪地上
+        addShadow(parent, Vector3(TREE_CENTER.x, 0f, TREE_CENTER.z), 0.42f, 0.34f)
+        addShadow(parent, Vector3(0.62f, 0f, 0.20f), 0.19f, 0.17f)
+        addShadow(parent, Vector3(0.62f, 0f, 0.56f), 0.09f, 0.09f)
+        addShadow(parent, Vector3(-0.52f, 0f, 0.34f), 0.15f, 0.15f)
+        addShadow(parent, Vector3(-0.46f, 0f, 0.50f), 0.13f, 0.13f)
+        addShadow(parent, Vector3(-0.68f, 0f, 0.56f), 0.14f, 0.14f)
+        addShadow(parent, Vector3(-0.70f, 0f, -0.36f), 0.16f, 0.15f)
+        addShadow(parent, Vector3(0.72f, 0f, -0.40f), 0.14f, 0.13f)
+    }
+
+    private fun addShadow(parent: Entity, center: Vector3, rx: Float, rz: Float) {
+        addVisual(
+            parent, unitSphere, matUnlit(palette.shadowColor, transparent = true),
+            Vector3(center.x, 0.0875f, center.z), Vector3(rx, 0.0035f, rz)
+        )
     }
 
     // ---------------- 交互逻辑 ----------------
@@ -1296,6 +1441,98 @@ class ChristmasController(private val context: Context) {
         return entity
     }
 
+    // ---------------- 引导 / 瞄准 / 命中反馈 ----------------
+
+    /** 可点目标外圈的呼吸光晕，只在每个幕的第一次交互前出现。 */
+    private fun addGuide(parent: Entity, position: Vector3, radius: Float, kind: GuideKind) {
+        if (!guideEnabled) return
+        val mat = guideMaterial ?: matGlow(Color4(0.40f, 0.36f, 0.26f, 1f)).also { guideMaterial = it }
+        val halo = addVisual(parent, unitSphere, mat, position, Vector3(radius, radius, radius))
+        halo.enabled = false
+        guides.add(Guide(halo, kind, radius))
+    }
+
+    private fun updateGuides() {
+        if (!guideEnabled || guides.isEmpty()) return
+        val allowed = !guidedActs.contains(phase)
+        guides.forEach { guide ->
+            val shouldShow = allowed && when (phase) {
+                Phase.DECORATE -> when (guide.kind) {
+                    GuideKind.ORB -> orbPlaced < ORB_SLOTS.size
+                    GuideKind.STAR -> orbPlaced >= ORB_SLOTS.size
+                    else -> false
+                }
+                Phase.SNOWMAN -> when (guide.kind) {
+                    GuideKind.SNOWMAN, GuideKind.COCOA -> true
+                    GuideKind.BELL -> bellActive
+                    else -> false
+                }
+                Phase.GIFT -> when (guide.kind) {
+                    GuideKind.BELL -> bellActive
+                    GuideKind.GIFT -> true
+                    else -> false
+                }
+                Phase.FINALE -> false
+            }
+            guide.halo.enabled = shouldShow
+            if (shouldShow) {
+                val k = guide.base * (1f + 0.16f * sin(elapsed * 3.4f))
+                guide.halo.components[TransformComponent::class.java]?.setScaleVector(Vector3(k, k, k))
+            }
+        }
+    }
+
+    private fun updateAimDots() {
+        if (aimDots.isEmpty()) return
+        val pose = controllerProvider.latestData?.right
+        if (pose == null) {
+            aimDots.forEach { it.enabled = false }
+            return
+        }
+        val origin = pose.position
+        val dir = pose.rotation.rotateVector(Vector3(0f, 0f, -1f)).normalize()
+        aimDots.forEachIndexed { index, dot ->
+            val dist = 0.14f + index * 0.16f
+            val world = Vector3(
+                origin.x + dir.x * dist,
+                origin.y + dir.y * dist,
+                origin.z + dir.z * dist
+            )
+            dot.enabled = true
+            dot.components[TransformComponent::class.java]?.setPosition(worldToSceneLocal(world))
+        }
+    }
+
+    private fun updateFlashes(dt: Float) {
+        flashes.forEach { flash ->
+            if (!flash.entity.enabled) return@forEach
+            flash.life -= dt
+            if (flash.life <= 0f) {
+                flash.entity.enabled = false
+                return@forEach
+            }
+            val t = 1f - flash.life / FLASH_LIFE
+            val s = 0.035f + 0.085f * t
+            flash.entity.components[TransformComponent::class.java]?.setScaleVector(Vector3(s, s, s))
+        }
+    }
+
+    private fun spawnFlash(worldPos: Vector3) {
+        val flash = flashes.firstOrNull { !it.entity.enabled } ?: return
+        flash.entity.enabled = true
+        flash.life = FLASH_LIFE
+        flash.entity.components[TransformComponent::class.java]?.apply {
+            setPosition(worldToSceneLocal(worldPos))
+            setScaleVector(Vector3(0.03f, 0.03f, 0.03f))
+        }
+    }
+
+    private fun worldToSceneLocal(world: Vector3): Vector3 = Vector3(
+        (world.x - ROOT_POS.x) / ROOT_SCALE,
+        (world.y - ROOT_POS.y) / ROOT_SCALE,
+        (world.z - ROOT_POS.z) / ROOT_SCALE
+    )
+
     private fun matPbr(
         color: Color4,
         roughness: Float = 0.55f,
@@ -1321,7 +1558,7 @@ class ChristmasController(private val context: Context) {
     }
 
     // 加色光晕：没有后处理 bloom 时用它伪造"发亮"的观感
-    private fun matGlow(color: Color4 = Color4(0.52f, 0.38f, 0.16f, 1f)): UnlitMaterial =
+    private fun matGlow(color: Color4 = palette.haloColor): UnlitMaterial =
         UnlitMaterial.create(BlendingMode.ADD).apply {
             setBaseColor(color)
         }

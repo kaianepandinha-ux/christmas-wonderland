@@ -9,11 +9,25 @@ Stage 全空间里的一块悬浮雪地：装饰圣诞树 → 唤醒雪人 → �
 ## 关键文件
 
 - `app/src/main/java/com/wonderland/christmas/Main.kt`：`DefaultStage { PicoTheme { HomeStage() } }` 入口。
-- `app/src/main/java/com/wonderland/christmas/content/HomeStage.kt`：SpatialView、点击手势与 AttachmentPanel HUD。
+- `app/src/main/java/com/wonderland/christmas/content/HomeStage.kt`：SpatialView、点击手势与 AttachmentPanel HUD（含「换主题 / 再玩一次」）。
 - `app/src/main/java/com/wonderland/christmas/content/ChristmasController.kt`：场景搭建、三幕状态机、每帧动画与特效。
+- `app/src/main/java/com/wonderland/christmas/content/Theme.kt`：三套主题调色板（经典圣诞夜 / 冰雪星蓝 / 暖金木屋），所有颜色、灯光色温、光晕都从这里取。
 - `app/src/main/java/com/wonderland/christmas/audio/SfxPlayer.kt`：SoundPool 音效与 BGM。
 - `app/src/main/res/raw/*.wav`：程序合成的音效（16-bit PCM）。
 - `app/src/main/AndroidManifest.xml`：Stage id / style（Mixed MR）。
+
+## 主题系统
+
+换主题 = 换一份 `ChristmasPalette` + `rebuildScene()`，场景结构、交互、素材不动：
+
+- 入口：结局面板「换主题」按钮、手柄 B 键、调试广播 `--es step theme`。
+- 主题持久化在 `SharedPreferences("christmas_wonderland").theme`。
+- 新增主题：在 `Theme.kt` 加一份 palette + `ThemeId` 枚举项 + `paletteOf` 分支即可。
+
+## 引导与反馈
+
+- 每幕第一次交互前，可点目标带呼吸光晕（`GuideKind`），首次成功交互后本幕不再出现；`guided_done` 写入 SharedPreferences 后二次启动不再引导。
+- 手柄扳机射线命中：目标处生成 0.28s 光斑；手柄指向时有 8 点瞄准点链（需真实手柄位姿，仿真器无法验证）。
 
 ## 约束
 

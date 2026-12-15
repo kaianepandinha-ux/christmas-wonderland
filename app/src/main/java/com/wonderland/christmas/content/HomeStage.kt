@@ -3,6 +3,7 @@ package com.wonderland.christmas.content
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -126,15 +127,31 @@ fun HomeStage() {
                         style = PicoTheme.typography.bodyLarge.copy(fontSize = 32.sp, lineHeight = 44.sp),
                         textAlign = TextAlign.Center,
                     )
-                    Button(
-                        onClick = { controller.reset() },
-                        modifier = Modifier.fillMaxWidth(0.62f).padding(top = 10.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "再玩一次",
-                            color = PicoTheme.colorScheme.labelPrimary,
-                            style = PicoTheme.typography.titleMedium.copy(fontSize = 42.sp),
-                        )
+                        Button(
+                            onClick = { controller.cycleTheme() },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = "换主题 · ${controller.themeId.next().label}",
+                                color = PicoTheme.colorScheme.labelPrimary,
+                                style = PicoTheme.typography.titleMedium.copy(fontSize = 34.sp),
+                            )
+                        }
+                        Button(
+                            onClick = { controller.reset() },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = "再玩一次",
+                                color = PicoTheme.colorScheme.labelPrimary,
+                                style = PicoTheme.typography.titleMedium.copy(fontSize = 34.sp),
+                            )
+                        }
                     }
                 }
             }
